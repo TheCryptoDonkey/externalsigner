@@ -1,14 +1,33 @@
 from datetime import datetime, timezone
 from typing import Any
 
-from pydantic import BaseModel, Field, StrictStr, validator
+from pydantic import VERSION, BaseModel, Field, StrictStr, validator
 
 from .helpers import normalize_permissions, normalize_relay_urls
+
+_PYDANTIC_V1 = VERSION.startswith("1.")
+_MIN_ITEMS_KEYWORD = "min_items" if _PYDANTIC_V1 else "min_length"
+_MAX_ITEMS_KEYWORD = "max_items" if _PYDANTIC_V1 else "max_length"
 
 
 class StrictApiModel(BaseModel):
     class Config:
         extra = "forbid"
+
+
+# Pydantic 1 spells list bounds min_items/max_items; pydantic 2 uses min_length/max_length.
+# pydantic 1's mypy plugin cannot see into the unpacked keywords, hence the one ignore.
+def _bounded_list(
+    min_items: int | None = None, max_items: int | None = None, default_empty: bool = False
+) -> Any:
+    kwargs: dict[str, Any] = {}
+    if min_items is not None:
+        kwargs[_MIN_ITEMS_KEYWORD] = min_items
+    if max_items is not None:
+        kwargs[_MAX_ITEMS_KEYWORD] = max_items
+    if default_empty:
+        kwargs["default_factory"] = list
+    return Field(**kwargs)  # type: ignore[pydantic-field]
 
 
 def _clean_connection_name(value: str) -> str:
@@ -23,23 +42,36 @@ class CreateBunkerConnection(StrictApiModel):
     bunker_uri: str = Field(min_length=1, max_length=4096)
     permissions: list[str] = Field(default_factory=list)
 
-    _name = validator("name", allow_reuse=True)(_clean_connection_name)
-    _permissions = validator("permissions", allow_reuse=True)(normalize_permissions)
+    @validator("name")
+    def validate_name(cls, value: str) -> str:
+        return _clean_connection_name(value)
+
+    @validator("permissions")
+    def validate_permissions(cls, value: list[str]) -> list[str]:
+        return normalize_permissions(value)
 
 
 class CreateNostrConnectConnection(StrictApiModel):
     name: str = Field(min_length=1, max_length=120)
-    relays: list[str] = Field(min_items=1, max_items=8)
+    relays: list[str] = _bounded_list(min_items=1, max_items=8)
     permissions: list[str] = Field(default_factory=list)
 
-    _name = validator("name", allow_reuse=True)(_clean_connection_name)
-    _relays = validator("relays", allow_reuse=True)(normalize_relay_urls)
-    _permissions = validator("permissions", allow_reuse=True)(normalize_permissions)
+    @validator("name")
+    def validate_name(cls, value: str) -> str:
+        return _clean_connection_name(value)
+
+    @validator("relays")
+    def validate_relays(cls, value: list[str]) -> list[str]:
+        return normalize_relay_urls(value)
+
+    @validator("permissions")
+    def validate_permissions(cls, value: list[str]) -> list[str]:
+        return normalize_permissions(value)
 
 
 class CreateSignerRequest(StrictApiModel):
     method: str = Field(min_length=1, max_length=64)
-    params: list[StrictStr] = Field(default_factory=list, max_items=2)
+    params: list[StrictStr] = _bounded_list(max_items=2, default_empty=True)
 
     @validator("method")
     def validate_method(cls, value: str) -> str:
